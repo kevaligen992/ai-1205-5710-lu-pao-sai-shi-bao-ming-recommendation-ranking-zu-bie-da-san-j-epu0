@@ -21,6 +21,7 @@
 | 曝光疲劳与位置纠偏 | 用 Welford Z-Score 融合异构信号、IPS 纠偏与曝光疲劳惩罚 | `POST /api/v1/races/fatigue` | `src/marathon_race_rank/runner_fatigue_guard/fatigue_penalizer.py` `src/marathon_race_rank/runner_fatigue_guard/contracts.py` `src/marathon_race_rank/runner_fatigue_guard/service.py` | `tests/test_runner_fatigue_guard.py` |
 | 策略版本管理与缓存传播 | 校验阶段 DAG 无环并提交版本 WAL，联动失效下游三模块缓存 | `POST /api/v1/races/policy/publish` | `src/marathon_race_rank/race_rank_versioner/policy_wal.py` `src/marathon_race_rank/race_rank_versioner/contracts.py` `src/marathon_race_rank/race_rank_versioner/service.py` | `tests/test_race_rank_versioner.py` |
 | 重排审计与空集安全评估 | 计算空集/零相关安全 NDCG/MRR/ILD 并持久化 SQLite 审计台账 | `GET /api/v1/races/logs` | `src/marathon_race_rank/marathon_rerank_log/rerank_ledger.py` `src/marathon_race_rank/marathon_rerank_log/contracts.py` `src/marathon_race_rank/marathon_rerank_log/service.py` | `tests/test_marathon_rerank_log.py` |
+| 可报赛事榜与改期快照发布 | 维护单调 revision 改期台账、冻结报名时间快照、截报退榜，并由系统判定可先发的稳定名次前缀 | `POST /api/v1/races/board` `POST /api/v1/races/reschedule` `GET /api/v1/races/board/snapshot` | `src/marathon_race_rank/race_board_publisher/service.py` `src/marathon_race_rank/race_board_publisher/contracts.py` `src/marathon_race_rank/core/race_sqlite.py` | `tests/test_race_board_publisher.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -36,12 +37,18 @@
 | 置信度校准与分布外拒识 | 游泳/骑行或越界赛事混入候选池且置信度未校准；直觉处理易导致：直接放行并以接近 1.0 的高置信度错误推荐非路跑项目 | 白名单+物理边界+自由能门限拒识 OOD，并以温度缩放降低 ECE | `src/marathon_race_rank/pace_utility_scorer/utility_model.py:84` | `tests/test_pace_utility_scorer.py::TestPaceUtilityScorer::test_ood_non_running_and_extreme_events_rejected` |
 | 多路异构分数融合与位置纠偏 | 完赛概率与临截报提权量纲相差百倍且头部曝光偏置明显；直觉处理易导致：异构分数直接相加被单路常数放大垄断，尾部好赛事被淹没 | Welford Z-Score 尺度不变归一融合 + 裁剪 IPS 逆倾向纠偏 | `src/marathon_race_rank/runner_fatigue_guard/fatigue_penalizer.py:28` | `tests/test_runner_fatigue_guard.py::TestRunnerFatigueGuard::test_heterogeneous_scale_invariance_vs_naive_sum` |
 | 版本与参数变更缓存自动失效 | 阶段依赖成环或修改策略配额/半衰期后下游复用陈旧缓存；直觉处理易导致：静默读旧曲线与旧配额或环依赖死锁 | Kahn+DFS 阶段环检测，提交 `(edition_id, config_hash)` 后联动失效三模块缓存 | `src/marathon_race_rank/race_rank_versioner/service.py:47` | `tests/test_race_rank_versioner.py::TestRaceRankVersioner::test_publish_invalidates_all_three_downstream_modules` |
+| 截报同一分钟缓存越界 | 分钟桶缓存在 `now == reg_close` 时仍命中同分钟早先的 OPEN 结果，已截报赛事滞留榜上 | 边界时间戳落在当前分钟桶时绕过缓存并按半开区间精确重算 | `src/marathon_race_rank/lottery_cutoff_decay/service.py:22` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_cutoff_at_exact_close_is_dropped_even_within_same_minute` |
+| 迟到旧改期覆盖新报名时间 | 改期乱序到达，低版本记录后写覆盖高版本窗口 | 单调 revision 准入，`revision <= 已收录最高版本` 即 `STALE_REJECTED`，仅在 `effective_at` 到达后由最高版本生效 | `src/marathon_race_rank/core/race_sqlite.py:491` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_late_old_reschedule_cannot_overwrite_newer_registration_time` |
+| 并发改期与出榜读到两批报名时间 | 出榜计算途中改期提交，榜上名次与排序记录对应不同窗口 | 单一 `BEGIN IMMEDIATE` 事务冻结整批窗口到 `board_snapshot_windows`，进程内 `RLock` 串行化，榜与审计共享 `snapshot_id` | `src/marathon_race_rank/core/race_sqlite.py:640` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_concurrent_reschedule_against_board_keeps_one_consistent_batch` |
+| 抢报高峰整榜未算完的名次安全 | 等整榜算完可能错过报名，但沿用后续名次可能因改期改变紧迫度与组别打散而排错 | 扫描完整榜，首个未生效改期赛事之前的连续稳定前缀标记 `publishable=true`，其后名次一律 provisional | `src/marathon_race_rank/race_board_publisher/service.py:140` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_pending_reschedule_makes_race_unsettled_and_holds_later_ranks` |
 
 ## 4. 核心不变式与一致性约束
 
 - 数值基线对账：`stabilized_softmax` 在 `±500` 极端 Logits 下相对 60 位 `Decimal` Oracle 最大绝对误差 `< 1e-6`。
 - 尺度不变性与配额守恒：异构通道乘以任意正常数后 Z-Score 融合排序完全不变；Hamilton 分摊后 `sum(allocated) == min(total_slots, sum(effective_caps))`。
 - 规则与版本不变量：打乱规则列表顺序裁决结果完全一致；发布或回滚策略版本后 `lottery_cutoff_decay`、`distance_tier_spread`、`organizer_cap_window` 缓存版本号同步切换且写入审计事件。
+- 出榜一致性不变量：每次出榜的全部名次都能在同一 `snapshot_id` 的冻结窗口行中找到且 `source_revision`/`settled` 完全对应；迟到改期（revision 不大于已收录最高版本）必然被拒绝，已发布快照不可被后续改期改变。
+- 截报与先发不变量：`now == reg_close` 的赛事必不在榜（即使同分钟内曾缓存 OPEN）；可先发前缀只含 settled 赛事且是完整榜的连续头部，其后任何名次不得标记为可先发。
 
 ## 5. 运行边界与非目标范围
 

@@ -19,6 +19,19 @@ from marathon_race_rank.lottery_cutoff_decay.cutoff_urgency import (
 )
 
 
+def _minute_contains_boundary(now_epoch: float, boundary_epoch: float) -> bool:
+    """Return True when boundary_epoch falls inside the same minute bucket as now_epoch.
+
+    Minute-bucket caching is unsafe for such races: any earlier ``now`` in that same
+    minute could have cached an OPEN result even though ``now == reg_close`` (or the
+    open boundary) has since been reached. The strict half-open interval must therefore
+    be re-evaluated exactly instead of reusing the intra-minute cache entry.
+    """
+    if boundary_epoch <= 0.0:
+        return False
+    return int(now_epoch // 60) == int(boundary_epoch // 60)
+
+
 class LotteryCutoffService:
     """Computes cutoff urgency boosts and invalidates cached curves on policy updates."""
 
@@ -91,16 +104,20 @@ class LotteryCutoffService:
 
         for item in windows:
             cache_key = (edition_id, config_hash, item.race_id, now_minute_bucket)
+            open_epoch = parse_utc_timestamp(item.reg_open_utc)
+            close_epoch = parse_utc_timestamp(item.reg_close_utc)
+            boundary_in_minute = _minute_contains_boundary(
+                now_epoch, open_epoch
+            ) or _minute_contains_boundary(now_epoch, close_epoch)
             cached = self._cache.get(cache_key)
-            if cached is not None:
+            if cached is not None and not boundary_in_minute:
                 status, rem_hours, boost = cached
                 cache_hit = True
             else:
-                open_epoch = parse_utc_timestamp(item.reg_open_utc)
-                close_epoch = parse_utc_timestamp(item.reg_close_utc)
                 status, rem_hours = classify_registration_window(now_epoch, open_epoch, close_epoch)
                 boost = compute_exponential_urgency(rem_hours, self.policy) if status == WindowStatus.OPEN else 0.0
-                self._cache[cache_key] = (status, rem_hours, boost)
+                if not boundary_in_minute:
+                    self._cache[cache_key] = (status, rem_hours, boost)
                 cache_hit = False
             raw_records.append((item.race_id, status, rem_hours, boost, cache_hit))
             raw_boosts.append(boost)

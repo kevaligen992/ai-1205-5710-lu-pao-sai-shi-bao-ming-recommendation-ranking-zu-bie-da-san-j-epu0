@@ -29,6 +29,10 @@ from marathon_race_rank.pace_utility_scorer import (
     RaceCandidate,
     RunnerProfile,
 )
+from marathon_race_rank.race_board_publisher import (
+    RaceBoardPublisherService,
+    RescheduleRequest,
+)
 from marathon_race_rank.race_rank_versioner import RaceRankVersionerService
 from marathon_race_rank.runner_fatigue_guard import (
     FatigueFusionInput,
@@ -115,6 +119,37 @@ class MarathonRankingPipeline:
             cap_service=self.cap_service,
             log_service=self.log_service,
         )
+        self.board_service = RaceBoardPublisherService(
+            store=self.store,
+            pace_service=self.pace_service,
+            cutoff_service=self.cutoff_service,
+            fatigue_service=self.fatigue_service,
+            spread_service=self.spread_service,
+            cap_service=self.cap_service,
+            log_service=self.log_service,
+        )
+
+    def publish_race_board(
+        self,
+        runner: RunnerProfile,
+        candidates: Sequence[RaceCandidate],
+        now_utc: str,
+        top_k: int = 8,
+        rules: Sequence[PriorityRule] | None = None,
+    ) -> dict[str, Any]:
+        """Publish a bookable-race board pinned to one frozen registration-time snapshot."""
+        publication = self.board_service.publish_board(
+            runner=runner,
+            candidates=candidates,
+            now_utc=now_utc,
+            top_k=top_k,
+            rules=rules,
+        )
+        return publication.to_dict()
+
+    def admit_race_reschedule(self, request: RescheduleRequest) -> dict[str, Any]:
+        """Admit an organizer reschedule record; stale revisions are rejected."""
+        return self.board_service.admit_reschedule(request).to_dict()
 
     def rank_races(
         self,

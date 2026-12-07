@@ -6,7 +6,7 @@ Python 3.11 standard-library engine for road-running race recommendation fine ra
 
 ## Architecture
 
-Seven physically isolated domain subpackages under `src/marathon_race_rank/`:
+Seven physically isolated domain subpackages under `src/marathon_race_rank/` (plus `race_board_publisher`, the bookable-race board/reschedule-snapshot publisher):
 
 1. `pace_utility_scorer`: Riegel PB qualification projection, stabilized Softmax/LogSumExp (``), temperature calibration minimizing ECE, and energy-based OOD rejection for non-running events (``).
 2. `lottery_cutoff_decay`: Strict half-open `[reg_open, reg_close)` UTC interval validation (``) and exponential cutoff urgency decay with policy-version cache invalidation (``).
@@ -15,6 +15,7 @@ Seven physically isolated domain subpackages under `src/marathon_race_rank/`:
 5. `runner_fatigue_guard`: Welford Z-score heterogeneous channel calibration, clipped IPS position debiasing (``), and exponential exposure-fatigue decay.
 6. `race_rank_versioner`: Stage DAG cycle detection (``), SQLite WAL policy edition commits, rollback, and cross-module cache invalidation propagation.
 7. `marathon_rerank_log`: Empty-candidate-set and zero-relevant-set safe `NDCG@K` / `MRR` / `ILD` metrics (``) plus SQLite WAL and atomic JSON audit snapshots.
+8. `race_board_publisher`: Bookable-race board built from a transactionally frozen registration-time snapshot. Monotonic-revision reschedule ledger rejects late stale changes, exact half-open cutoff drops races at `now == reg_close` even inside the cached minute, and the system decides the safe publishable prefix before the first race with a pending reschedule.
 
 ## Quick Start
 
@@ -29,6 +30,7 @@ Run CLI demos:
 ```bash
 PYTHONPATH=src python3 -m marathon_race_rank.cli demo
 PYTHONPATH=src python3 -m marathon_race_rank.cli degraded
+PYTHONPATH=src python3 -m marathon_race_rank.cli board
 PYTHONPATH=src python3 -m marathon_race_rank.cli publish --edition-id ed-2026-v2 --half-life 24.0
 PYTHONPATH=src python3 -m marathon_race_rank.cli inspect
 ```

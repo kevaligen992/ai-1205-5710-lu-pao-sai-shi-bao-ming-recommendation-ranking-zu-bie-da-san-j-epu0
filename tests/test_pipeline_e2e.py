@@ -118,6 +118,50 @@ class TestPipelineE2E(unittest.TestCase):
             self.assertEqual(st_p, 200)
             self.assertEqual(pub["edition_id"], "ed-api-v2")
 
+    def test_http_router_board_reschedule_and_snapshot(self) -> None:
+        """HTTP router exposes board publish, monotonic reschedule, and snapshot inspection."""
+        with tempfile.TemporaryDirectory() as tmp:
+            router = create_app(db_path=Path(tmp) / "board.sqlite3")
+            fixture = json.loads((SAMPLE_DIR / "race_board_reschedule.json").read_text(encoding="utf-8"))
+            board_body = {
+                "runner": fixture["runner"],
+                "candidates": fixture["candidates"],
+                "now_utc": fixture["before_now_utc"],
+                "top_k": fixture["top_k"],
+            }
+            st_b, board = router.dispatch("POST", "/api/v1/races/board", board_body)
+            self.assertEqual(st_b, 200)
+            self.assertTrue(board["snapshot_id"])
+            self.assertGreaterEqual(board["publishable_count"], 1)
+
+            good = {
+                "race_id": "board-half-b",
+                "revision": 3,
+                "new_reg_open_utc": "2026-04-01T00:00:00Z",
+                "new_reg_close_utc": "2026-04-28T00:00:00Z",
+                "effective_at_utc": "2026-04-20T00:00:00Z",
+            }
+            st_r, receipt = router.dispatch("POST", "/api/v1/races/reschedule", good)
+            self.assertEqual(st_r, 200)
+            self.assertEqual(receipt["status"], "PENDING")
+
+            stale = dict(good, revision=1)
+            st_s, stale_receipt = router.dispatch("POST", "/api/v1/races/reschedule", stale)
+            self.assertEqual(st_s, 200)
+            self.assertEqual(stale_receipt["status"], "STALE_REJECTED")
+
+            st_snap, snapshot = router.dispatch(
+                "GET", f"/api/v1/races/board/snapshot?snapshot_id={board['snapshot_id']}"
+            )
+            self.assertEqual(st_snap, 200)
+            self.assertEqual(snapshot["header"]["board_id"], board["board_id"])
+
+            st_missing, missing = router.dispatch(
+                "GET", "/api/v1/races/board/snapshot?snapshot_id=nope"
+            )
+            self.assertEqual(st_missing, 404)
+            self.assertEqual(missing["error"], "SNAPSHOT_NOT_FOUND")
+
     def test_http_router_validation_and_not_found(self) -> None:
         """HTTP router returns 400 on missing required fields and 404 on unknown paths."""
         with tempfile.TemporaryDirectory() as tmp:

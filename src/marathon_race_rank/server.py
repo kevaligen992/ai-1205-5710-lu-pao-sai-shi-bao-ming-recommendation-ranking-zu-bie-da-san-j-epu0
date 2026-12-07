@@ -19,6 +19,7 @@ from marathon_race_rank.pipeline import (
     rules_from_dicts,
     runner_from_dict,
 )
+from marathon_race_rank.race_board_publisher import RescheduleRequest
 from marathon_race_rank.runner_fatigue_guard import FatigueFusionInput
 
 
@@ -31,6 +32,9 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/races/fatigue", "summary": "Calibrate heterogeneous signals with IPS & fatigue"},
     {"method": "POST", "path": "/api/v1/races/diversify", "summary": "Apply sliding-window distance-tier MMR spread"},
     {"method": "POST", "path": "/api/v1/races/rerank", "summary": "Execute full ranking pipeline and log audit receipt"},
+    {"method": "POST", "path": "/api/v1/races/board", "summary": "Publish bookable-race board from a frozen registration-time snapshot"},
+    {"method": "POST", "path": "/api/v1/races/reschedule", "summary": "Admit a monotonic-revision registration-window reschedule"},
+    {"method": "GET", "path": "/api/v1/races/board/snapshot", "summary": "Inspect the frozen registration windows behind a board snapshot"},
     {"method": "POST", "path": "/api/v1/races/policy/publish", "summary": "Publish policy edition and invalidate caches"},
     {"method": "POST", "path": "/api/v1/races/policy/rollback", "summary": "Roll back active policy edition"},
     {"method": "GET", "path": "/api/v1/races/logs", "summary": "Inspect recent rerank runs and version events"},
@@ -166,6 +170,40 @@ class MarathonAPIRouter:
                     run_id=body.get("run_id"),
                 )
                 return HTTPStatus.OK, out
+
+            if verb == "POST" and path == "/api/v1/races/board":
+                runner = runner_from_dict(body["runner"])
+                candidates = [candidate_from_dict(c) for c in body.get("candidates", [])]
+                rules = rules_from_dicts(body.get("rules"))
+                out = self.pipeline.publish_race_board(
+                    runner=runner,
+                    candidates=candidates,
+                    now_utc=str(body["now_utc"]),
+                    top_k=int(body.get("top_k", 8)),
+                    rules=rules,
+                )
+                return HTTPStatus.OK, out
+
+            if verb == "POST" and path == "/api/v1/races/reschedule":
+                request = RescheduleRequest(
+                    race_id=str(body["race_id"]),
+                    revision=int(body["revision"]),
+                    new_reg_open_utc=str(body["new_reg_open_utc"]),
+                    new_reg_close_utc=str(body["new_reg_close_utc"]),
+                    effective_at_utc=str(body["effective_at_utc"]),
+                    reason=str(body.get("reason", "")),
+                )
+                return HTTPStatus.OK, self.pipeline.admit_race_reschedule(request)
+
+            if verb == "GET" and path == "/api/v1/races/board/snapshot":
+                snapshot_id = query.get("snapshot_id", [""])[0]
+                snapshot = self.pipeline.board_service.get_snapshot(str(snapshot_id))
+                if snapshot is None:
+                    return HTTPStatus.NOT_FOUND, {
+                        "error": "SNAPSHOT_NOT_FOUND",
+                        "snapshot_id": snapshot_id,
+                    }
+                return HTTPStatus.OK, snapshot
 
             if verb == "POST" and path == "/api/v1/races/policy/publish":
                 out = self.pipeline.publish_policy_edition(

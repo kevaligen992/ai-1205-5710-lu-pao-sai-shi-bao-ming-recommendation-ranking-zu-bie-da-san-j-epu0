@@ -35,6 +35,11 @@
 7. **Empty-Safe Ranking Metrics**:
    - $\text{NDCG}@K = \text{DCG}@K / \text{IDCG}@K$ when $\text{IDCG}@K > 0$; returns `(0.0, ZERO_RELEVANT_RACES)` or `(0.0, EMPTY_CANDIDATES)` otherwise.
    - $\text{ILD}$ computes mean pairwise cosine distance for $n \ge 2$ and returns `(0.0, SINGLETON_LIST)` or `(0.0, EMPTY_CANDIDATES)` for $n < 2$.
+8. **Bookable-Race Board, Reschedule Ledger & Snapshot Prefix Release** (`race_board_publisher`):
+   - A board is computed from one frozen batch of registration windows: `resolve_board_windows` copies every race's effective window into `board_snapshot_windows` inside a single `BEGIN IMMEDIATE` transaction, so the board order and its audit rows share one `snapshot_id` and can never straddle a concurrent reschedule commit.
+   - Reschedule admission is monotonic: a record is `STALE_REJECTED` whenever `revision <= max(applied_revision, max admitted revision)`, so a late-arriving old reschedule can never overwrite a newer registration time. Admitted records stay `PENDING`; `apply_due_reschedules(now_utc)` promotes the highest-due revision only when `effective_at_utc <= now_utc`.
+   - Cutoff minute-bucket caching is bypassed whenever `reg_open` or `reg_close` falls inside `now`'s minute bucket; the strict half-open interval is re-evaluated exactly, so a race at `now == reg_close` drops off the board even when an OPEN result was cached earlier in the same minute.
+   - The publishable prefix is the maximal head of the full slate in which every race is *settled* (no `PENDING` reschedule). Scanning stops at the first unsettled rank; all later ranks are marked provisional even if individually settled, because a pending reschedule changes other races' urgency and tier-spread outcomes.
 
 ## 3. Policy Versioning & Cache Invalidation Propagation
 

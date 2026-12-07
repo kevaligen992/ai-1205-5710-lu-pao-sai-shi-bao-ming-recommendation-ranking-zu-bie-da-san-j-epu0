@@ -7,7 +7,13 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
-from marathon_race_rank.pipeline import MarathonRankingPipeline
+from marathon_race_rank.pipeline import (
+    MarathonRankingPipeline,
+    candidate_from_dict,
+    runner_from_dict,
+    rules_from_dicts,
+)
+from marathon_race_rank.race_board_publisher import RescheduleRequest
 
 
 def _default_sample_dir() -> Path:
@@ -30,6 +36,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     deg_cmd = sub.add_parser("degraded", help="Run dirty/degraded edge-case diagnostic demo.")
     deg_cmd.add_argument("--sample-file", default=None, help="Override degraded JSON path.")
+
+    board_cmd = sub.add_parser("board", help="Publish bookable-race board with reschedule scenarios.")
+    board_cmd.add_argument("--sample-file", default=None, help="Override board scenario JSON path.")
+    board_cmd.add_argument("--top-k", type=int, default=6, help="Number of board ranks.")
 
     pub_cmd = sub.add_parser("publish", help="Publish a new policy edition and invalidate caches.")
     pub_cmd.add_argument("--edition-id", required=True, help="New edition identifier.")
@@ -72,6 +82,48 @@ def run_cli(argv: Sequence[str] | None = None) -> dict[str, Any]:
         return {
             "degraded_scenarios": len(scenario_outputs),
             "results": scenario_outputs,
+        }
+
+    if args.command == "board":
+        sample_path = Path(args.sample_file) if args.sample_file else sample_dir / "race_board_reschedule.json"
+        payload = json.loads(sample_path.read_text(encoding="utf-8"))
+        runner = runner_from_dict(payload["runner"])
+        candidates = [candidate_from_dict(c) for c in payload["candidates"]]
+        rules = rules_from_dicts(payload.get("rules"))
+
+        receipts = []
+        for raw in payload.get("reschedules", []):
+            receipts.append(
+                pipeline.admit_race_reschedule(
+                    RescheduleRequest(
+                        race_id=str(raw["race_id"]),
+                        revision=int(raw["revision"]),
+                        new_reg_open_utc=str(raw["new_reg_open_utc"]),
+                        new_reg_close_utc=str(raw["new_reg_close_utc"]),
+                        effective_at_utc=str(raw["effective_at_utc"]),
+                        reason=str(raw.get("reason", "")),
+                    )
+                )
+            )
+
+        before = pipeline.publish_race_board(
+            runner=runner,
+            candidates=candidates,
+            now_utc=str(payload["before_now_utc"]),
+            top_k=int(payload.get("top_k", args.top_k)),
+            rules=rules,
+        )
+        after = pipeline.publish_race_board(
+            runner=runner,
+            candidates=candidates,
+            now_utc=str(payload["after_now_utc"]),
+            top_k=int(payload.get("top_k", args.top_k)),
+            rules=rules,
+        )
+        return {
+            "reschedule_receipts": receipts,
+            "before_board": before,
+            "after_board": after,
         }
 
     if args.command == "publish":

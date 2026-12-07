@@ -191,6 +191,42 @@ class RaceSQLiteStore:
                     detail_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS race_reg_windows (
+                    race_id TEXT PRIMARY KEY,
+                    reg_open_utc TEXT NOT NULL,
+                    reg_close_utc TEXT NOT NULL,
+                    applied_revision INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS race_reschedules (
+                    reschedule_id TEXT PRIMARY KEY,
+                    race_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    new_reg_open_utc TEXT NOT NULL,
+                    new_reg_close_utc TEXT NOT NULL,
+                    effective_at_utc TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reschedules_race_revision
+                    ON race_reschedules(race_id, revision);
+                CREATE TABLE IF NOT EXISTS board_snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    board_id TEXT NOT NULL,
+                    now_utc TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS board_snapshot_windows (
+                    snapshot_id TEXT NOT NULL,
+                    race_id TEXT NOT NULL,
+                    reg_open_utc TEXT NOT NULL,
+                    reg_close_utc TEXT NOT NULL,
+                    source_revision INTEGER NOT NULL,
+                    pending_revision INTEGER,
+                    settled INTEGER NOT NULL,
+                    PRIMARY KEY (snapshot_id, race_id)
+                );
                 """
             )
 
@@ -410,3 +446,345 @@ class RaceSQLiteStore:
             }
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Race registration windows, reschedule ledger, and board snapshots
+    # ------------------------------------------------------------------
+
+    def upsert_race_window(
+        self,
+        race_id: str,
+        reg_open_utc: str,
+        reg_close_utc: str,
+        applied_revision: int = 0,
+    ) -> None:
+        """Insert or replace the organizer's current effective registration window."""
+        now_ts = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO race_reg_windows(race_id, reg_open_utc, reg_close_utc, applied_revision, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(race_id) DO UPDATE SET
+                    reg_open_utc = excluded.reg_open_utc,
+                    reg_close_utc = excluded.reg_close_utc,
+                    applied_revision = excluded.applied_revision,
+                    updated_at = excluded.updated_at
+                """,
+                (race_id, reg_open_utc, reg_close_utc, int(applied_revision), now_ts),
+            )
+
+    def get_race_window(self, race_id: str) -> dict[str, Any] | None:
+        """Return the current effective registration window row for a race."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT race_id, reg_open_utc, reg_close_utc, applied_revision, updated_at
+                FROM race_reg_windows WHERE race_id = ?
+                """,
+                (race_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def admit_reschedule(
+        self,
+        reschedule_id: str,
+        race_id: str,
+        revision: int,
+        new_reg_open_utc: str,
+        new_reg_close_utc: str,
+        effective_at_utc: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        """Admit a reschedule inside a single IMMEDIATE transaction.
+
+        Rejects stale records (revision <= applied_revision) so a late old change can
+        never overwrite a newer registration time. New records are always stored as
+        PENDING; whether they take effect is decided deterministically at board
+        publication time via ``apply_due_reschedules(now_utc)`` rather than wall clock.
+        """
+        now_ts = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                row = conn.execute(
+                    "SELECT applied_revision FROM race_reg_windows WHERE race_id = ?",
+                    (race_id,),
+                ).fetchone()
+                applied_revision = int(row["applied_revision"]) if row is not None else 0
+                top_row = conn.execute(
+                    "SELECT MAX(revision) AS top_revision FROM race_reschedules WHERE race_id = ?",
+                    (race_id,),
+                ).fetchone()
+                highest_seen = max(
+                    applied_revision,
+                    int(top_row["top_revision"]) if top_row is not None and top_row["top_revision"] is not None else 0,
+                )
+
+                if int(revision) <= highest_seen:
+                    conn.execute(
+                        """
+                        INSERT INTO race_reschedules(
+                            reschedule_id, race_id, revision, new_reg_open_utc, new_reg_close_utc,
+                            effective_at_utc, status, reason, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            reschedule_id,
+                            race_id,
+                            int(revision),
+                            new_reg_open_utc,
+                            new_reg_close_utc,
+                            effective_at_utc,
+                            "STALE_REJECTED",
+                            reason,
+                            now_ts,
+                        ),
+                    )
+                    conn.execute("COMMIT;")
+                    return {
+                        "race_id": race_id,
+                        "revision": int(revision),
+                        "status": "STALE_REJECTED",
+                        "applied_revision": highest_seen,
+                    }
+
+                conn.execute(
+                    """
+                    INSERT INTO race_reschedules(
+                        reschedule_id, race_id, revision, new_reg_open_utc, new_reg_close_utc,
+                        effective_at_utc, status, reason, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        reschedule_id,
+                        race_id,
+                        int(revision),
+                        new_reg_open_utc,
+                        new_reg_close_utc,
+                        effective_at_utc,
+                        "PENDING",
+                        reason,
+                        now_ts,
+                    ),
+                )
+                conn.execute("COMMIT;")
+                return {
+                    "race_id": race_id,
+                    "revision": int(revision),
+                    "status": "PENDING",
+                    "applied_revision": applied_revision,
+                }
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def apply_due_reschedules(self, now_utc: str) -> list[dict[str, Any]]:
+        """Promote all PENDING reschedules whose effective time has passed.
+
+        The highest-revision due record wins per race, and the effective window moves
+        forward atomically. Returns the list of applied records.
+        """
+        from marathon_race_rank.lottery_cutoff_decay.cutoff_urgency import parse_utc_timestamp
+
+        now_epoch = parse_utc_timestamp(now_utc)
+        now_ts = utc_now_iso()
+        applied: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                pending = conn.execute(
+                    """
+                    SELECT reschedule_id, race_id, revision, new_reg_open_utc, new_reg_close_utc,
+                           effective_at_utc, reason
+                    FROM race_reschedules
+                    WHERE status = 'PENDING'
+                    ORDER BY race_id ASC, revision ASC
+                    """
+                ).fetchall()
+                due_by_race: dict[str, sqlite3.Row] = {}
+                for rec in pending:
+                    if parse_utc_timestamp(rec["effective_at_utc"]) <= now_epoch:
+                        due_by_race[rec["race_id"]] = rec  # ascending revision -> last is highest
+                for race_id, rec in due_by_race.items():
+                    current = conn.execute(
+                        "SELECT applied_revision FROM race_reg_windows WHERE race_id = ?",
+                        (race_id,),
+                    ).fetchone()
+                    applied_revision = int(current["applied_revision"]) if current is not None else 0
+                    if int(rec["revision"]) <= applied_revision:
+                        conn.execute(
+                            "UPDATE race_reschedules SET status = 'STALE_REJECTED' WHERE reschedule_id = ?",
+                            (rec["reschedule_id"],),
+                        )
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO race_reg_windows(race_id, reg_open_utc, reg_close_utc, applied_revision, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(race_id) DO UPDATE SET
+                            reg_open_utc = excluded.reg_open_utc,
+                            reg_close_utc = excluded.reg_close_utc,
+                            applied_revision = excluded.applied_revision,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            race_id,
+                            rec["new_reg_open_utc"],
+                            rec["new_reg_close_utc"],
+                            int(rec["revision"]),
+                            now_ts,
+                        ),
+                    )
+                    conn.execute(
+                        "UPDATE race_reschedules SET status = 'APPLIED' WHERE reschedule_id = ?",
+                        (rec["reschedule_id"],),
+                    )
+                    applied.append(
+                        {
+                            "race_id": race_id,
+                            "revision": int(rec["revision"]),
+                            "new_reg_open_utc": rec["new_reg_open_utc"],
+                            "new_reg_close_utc": rec["new_reg_close_utc"],
+                            "effective_at_utc": rec["effective_at_utc"],
+                        }
+                    )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return applied
+
+    def list_reschedules(self, race_id: str | None = None) -> list[dict[str, Any]]:
+        """List reschedule ledger records, optionally filtered by race."""
+        with self._connect() as conn:
+            if race_id is None:
+                rows = conn.execute(
+                    """
+                    SELECT reschedule_id, race_id, revision, new_reg_open_utc, new_reg_close_utc,
+                           effective_at_utc, status, reason, created_at
+                    FROM race_reschedules ORDER BY rowid DESC
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT reschedule_id, race_id, revision, new_reg_open_utc, new_reg_close_utc,
+                           effective_at_utc, status, reason, created_at
+                    FROM race_reschedules WHERE race_id = ? ORDER BY revision DESC
+                    """,
+                    (race_id,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def resolve_board_windows(
+        self,
+        race_ids: Sequence[str],
+        fallback_windows: dict[str, tuple[str, str]],
+        now_utc: str,
+        snapshot_id: str,
+        board_id: str,
+    ) -> list[dict[str, Any]]:
+        """Freeze the registration window of every race into a board snapshot atomically.
+
+        The whole resolution runs in one IMMEDIATE transaction so a concurrent reschedule
+        commit cannot interleave: the board and every persisted ordering row reference the
+        same frozen batch of registration times (shared ``snapshot_id``).
+        """
+        from marathon_race_rank.lottery_cutoff_decay.cutoff_urgency import parse_utc_timestamp
+
+        now_epoch = parse_utc_timestamp(now_utc)
+        now_ts = utc_now_iso()
+        frozen: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO board_snapshots(snapshot_id, board_id, now_utc, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (snapshot_id, board_id, now_utc, now_ts),
+                )
+                for race_id in race_ids:
+                    current = conn.execute(
+                        "SELECT reg_open_utc, reg_close_utc, applied_revision FROM race_reg_windows WHERE race_id = ?",
+                        (race_id,),
+                    ).fetchone()
+                    if current is not None:
+                        reg_open_utc = str(current["reg_open_utc"])
+                        reg_close_utc = str(current["reg_close_utc"])
+                        source_revision = int(current["applied_revision"])
+                    else:
+                        fallback = fallback_windows.get(race_id)
+                        if fallback is None:
+                            continue
+                        reg_open_utc, reg_close_utc = fallback
+                        source_revision = 0
+
+                    pending_row = conn.execute(
+                        """
+                        SELECT revision, effective_at_utc FROM race_reschedules
+                        WHERE race_id = ? AND status = 'PENDING'
+                        ORDER BY revision DESC LIMIT 1
+                        """,
+                        (race_id,),
+                    ).fetchone()
+                    pending_revision: int | None = None
+                    settled = True
+                    if pending_row is not None and parse_utc_timestamp(pending_row["effective_at_utc"]) > now_epoch:
+                        pending_revision = int(pending_row["revision"])
+                        settled = False
+
+                    conn.execute(
+                        """
+                        INSERT INTO board_snapshot_windows(
+                            snapshot_id, race_id, reg_open_utc, reg_close_utc,
+                            source_revision, pending_revision, settled)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            snapshot_id,
+                            race_id,
+                            reg_open_utc,
+                            reg_close_utc,
+                            source_revision,
+                            pending_revision,
+                            1 if settled else 0,
+                        ),
+                    )
+                    frozen.append(
+                        {
+                            "race_id": race_id,
+                            "reg_open_utc": reg_open_utc,
+                            "reg_close_utc": reg_close_utc,
+                            "source_revision": source_revision,
+                            "pending_revision": pending_revision,
+                            "settled": settled,
+                        }
+                    )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return frozen
+
+    def get_board_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
+        """Return a frozen board snapshot header and its registration-window rows."""
+        with self._connect() as conn:
+            header = conn.execute(
+                "SELECT snapshot_id, board_id, now_utc, created_at FROM board_snapshots WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchone()
+            if header is None:
+                return None
+            rows = conn.execute(
+                """
+                SELECT race_id, reg_open_utc, reg_close_utc, source_revision, pending_revision, settled
+                FROM board_snapshot_windows WHERE snapshot_id = ? ORDER BY race_id
+                """,
+                (snapshot_id,),
+            ).fetchall()
+        return {"header": dict(header), "windows": [dict(r) for r in rows]}

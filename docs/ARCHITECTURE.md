@@ -15,6 +15,7 @@
 | `曝光疲劳与位置纠偏` | 用 Welford Z-Score 融合异构信号、IPS 纠偏与曝光疲劳惩罚 | `src/marathon_race_rank/runner_fatigue_guard/fatigue_penalizer.py` `src/marathon_race_rank/runner_fatigue_guard/contracts.py` `src/marathon_race_rank/runner_fatigue_guard/service.py` | `tests/test_runner_fatigue_guard.py` |
 | `策略版本管理与缓存传播` | 校验阶段 DAG 无环并提交版本 WAL，联动失效下游三模块缓存 | `src/marathon_race_rank/race_rank_versioner/policy_wal.py` `src/marathon_race_rank/race_rank_versioner/contracts.py` `src/marathon_race_rank/race_rank_versioner/service.py` | `tests/test_race_rank_versioner.py` |
 | `重排审计与空集安全评估` | 计算空集/零相关安全 NDCG/MRR/ILD 并持久化 SQLite 审计台账 | `src/marathon_race_rank/marathon_rerank_log/rerank_ledger.py` `src/marathon_race_rank/marathon_rerank_log/contracts.py` `src/marathon_race_rank/marathon_rerank_log/service.py` | `tests/test_marathon_rerank_log.py` |
+| `可报赛事榜与改期快照发布` | 单调 revision 改期台账、事务内冻结报名时间快照、截报精确退榜、稳定名次前缀先发判定 | `src/marathon_race_rank/race_board_publisher/service.py` `src/marathon_race_rank/race_board_publisher/contracts.py` `src/marathon_race_rank/core/race_sqlite.py` | `tests/test_race_board_publisher.py` |
 
 ## 关键工程约束与不变量
 
@@ -28,3 +29,7 @@
 | INV-06 | 游泳/骑行或越界赛事混入候选池且置信度未校准：白名单+物理边界+自由能门限拒识 OOD，并以温度缩放降低 ECE | `src/marathon_race_rank/pace_utility_scorer/utility_model.py:84` | `tests/test_pace_utility_scorer.py::TestPaceUtilityScorer::test_ood_non_running_and_extreme_events_rejected` |
 | INV-07 | 完赛概率与临截报提权量纲相差百倍且头部曝光偏置明显：Welford Z-Score 尺度不变归一融合 + 裁剪 IPS 逆倾向纠偏 | `src/marathon_race_rank/runner_fatigue_guard/fatigue_penalizer.py:28` | `tests/test_runner_fatigue_guard.py::TestRunnerFatigueGuard::test_heterogeneous_scale_invariance_vs_naive_sum` |
 | INV-08 | 阶段依赖成环或修改策略配额/半衰期后下游复用陈旧缓存：Kahn+DFS 阶段环检测，提交 `(edition_id, config_hash)` 后联动失效三模块缓存 | `src/marathon_race_rank/race_rank_versioner/service.py:47` | `tests/test_race_rank_versioner.py::TestRaceRankVersioner::test_publish_invalidates_all_three_downstream_modules` |
+| INV-09 | 截报同一分钟缓存越界：边界时间戳落在当前分钟桶时绕过分钟桶缓存，按半开区间精确重算，`now == reg_close` 必退榜 | `src/marathon_race_rank/lottery_cutoff_decay/service.py:22` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_cutoff_at_exact_close_is_dropped_even_within_same_minute` |
+| INV-10 | 迟到旧改期覆盖新窗口：单调 revision 准入，`revision <= 已收录最高版本` 直接 `STALE_REJECTED`，仅最高版本在 `effective_at` 到达后生效 | `src/marathon_race_rank/core/race_sqlite.py:491` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_late_old_reschedule_cannot_overwrite_newer_registration_time` |
+| INV-11 | 并发改期撕裂出榜：单一 IMMEDIATE 事务把整批报名窗口冻结进快照，进程内锁串行化，榜名次与审计排序记录共享同一 `snapshot_id` | `src/marathon_race_rank/core/race_sqlite.py:640` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_concurrent_reschedule_against_board_keeps_one_consistent_batch` |
+| INV-12 | 抢报高峰部分名次先发：完整榜首个含未生效改期的名次之前为可先发稳定前缀，其后名次一律 provisional，不沿用剩余名次 | `src/marathon_race_rank/race_board_publisher/service.py:140` | `tests/test_race_board_publisher.py::TestRaceBoardPublisher::test_pending_reschedule_makes_race_unsettled_and_holds_later_ranks` |

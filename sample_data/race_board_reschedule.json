@@ -1,0 +1,133 @@
+{
+  "before_now_utc": "2026-04-10T10:00:00Z",
+  "after_now_utc": "2026-04-12T10:00:00Z",
+  "top_k": 6,
+  "runner": {
+    "runner_id": "runner-board-01",
+    "target_distance_km": 42.195,
+    "weekly_mileage_km": 55.0,
+    "pb_marathon_min": 200.0,
+    "pb_half_min": 94.0,
+    "elevation_tolerance_m": 350.0,
+    "preferred_tiers": ["Full 42k", "Half 21k"],
+    "calibration_temperature": 1.25
+  },
+  "candidates": [
+    {
+      "race_id": "board-full-a",
+      "title": "Suzhou Jinji Lake Full Marathon",
+      "city": "Suzhou",
+      "organizer_id": "org_lake_sports",
+      "sport_type": "marathon",
+      "distance_tier": "Full 42k",
+      "distance_km": 42.195,
+      "elevation_gain_m": 80.0,
+      "pb_qualifying_min": 210.0,
+      "reg_open_utc": "2026-04-01T00:00:00Z",
+      "reg_close_utc": "2026-04-11T10:00:00Z",
+      "historical_slot": 1,
+      "historical_propensity": 0.85
+    },
+    {
+      "race_id": "board-half-b",
+      "title": "Nanjing City Wall Half Marathon",
+      "city": "Nanjing",
+      "organizer_id": "org_river_run",
+      "sport_type": "half_marathon",
+      "distance_tier": "Half 21k",
+      "distance_km": 21.0975,
+      "elevation_gain_m": 60.0,
+      "pb_qualifying_min": 105.0,
+      "reg_open_utc": "2026-04-01T00:00:00Z",
+      "reg_close_utc": "2026-04-20T00:00:00Z",
+      "historical_slot": 3,
+      "historical_propensity": 0.5
+    },
+    {
+      "race_id": "board-10k-c",
+      "title": "Hangzhou Canal 10K",
+      "city": "Hangzhou",
+      "organizer_id": "org_metro_athletics",
+      "sport_type": "10k_road",
+      "distance_tier": "10k",
+      "distance_km": 10.0,
+      "elevation_gain_m": 20.0,
+      "pb_qualifying_min": 50.0,
+      "reg_open_utc": "2026-04-01T00:00:00Z",
+      "reg_close_utc": "2026-04-18T00:00:00Z",
+      "historical_slot": 5,
+      "historical_propensity": 0.35
+    },
+    {
+      "race_id": "board-trail-d",
+      "title": "Tianmu Mountain Trail 50K",
+      "city": "Hangzhou",
+      "organizer_id": "org_trail_alpine",
+      "sport_type": "trail_running",
+      "distance_tier": "Trail 50k",
+      "distance_km": 50.0,
+      "elevation_gain_m": 1800.0,
+      "pb_qualifying_min": 360.0,
+      "reg_open_utc": "2026-04-01T00:00:00Z",
+      "reg_close_utc": "2026-04-22T00:00:00Z",
+      "historical_slot": 8,
+      "historical_propensity": 0.2
+    },
+    {
+      "race_id": "board-full-e",
+      "title": "Ningbo Harbor Full Marathon",
+      "city": "Ningbo",
+      "organizer_id": "org_metro_athletics",
+      "sport_type": "road_running",
+      "distance_tier": "Full 42k",
+      "distance_km": 42.195,
+      "elevation_gain_m": 95.0,
+      "pb_qualifying_min": 205.0,
+      "reg_open_utc": "2026-04-01T00:00:00Z",
+      "reg_close_utc": "2026-04-19T00:00:00Z",
+      "historical_slot": 2,
+      "historical_propensity": 0.7
+    },
+    {
+      "race_id": "board-half-f",
+      "title": "Wuhu Riverside Half Marathon",
+      "city": "Wuhu",
+      "organizer_id": "org_river_run",
+      "sport_type": "half_marathon",
+      "distance_tier": "Half 21k",
+      "distance_km": 21.0975,
+      "elevation_gain_m": 45.0,
+      "pb_qualifying_min": 108.0,
+      "reg_open_utc": "2026-04-01T00:00:00Z",
+      "reg_close_utc": "2026-04-21T00:00:00Z",
+      "historical_slot": 6,
+      "historical_propensity": 0.3
+    }
+  ],
+  "reschedules": [
+    {
+      "race_id": "board-half-b",
+      "revision": 2,
+      "new_reg_open_utc": "2026-04-01T00:00:00Z",
+      "new_reg_close_utc": "2026-04-25T12:00:00Z",
+      "effective_at_utc": "2026-04-11T00:00:00Z",
+      "reason": "Quota expanded, registration extended"
+    },
+    {
+      "race_id": "board-half-b",
+      "revision": 1,
+      "new_reg_open_utc": "2026-04-01T00:00:00Z",
+      "new_reg_close_utc": "2026-04-15T00:00:00Z",
+      "effective_at_utc": "2026-04-10T09:00:00Z",
+      "reason": "Late-arriving old reschedule must be rejected"
+    },
+    {
+      "race_id": "board-10k-c",
+      "revision": 1,
+      "new_reg_open_utc": "2026-04-01T00:00:00Z",
+      "new_reg_close_utc": "2026-04-30T00:00:00Z",
+      "effective_at_utc": "2026-04-13T00:00:00Z",
+      "reason": "Pending reschedule keeps the race unsettled on the after board"
+    }
+  ]
+}
